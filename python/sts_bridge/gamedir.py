@@ -316,9 +316,7 @@ def game_env(game: Path, environ: Optional[dict] = None) -> dict:
       ``%LOCALAPPDATA%``, else ``%APPDATA%``, not ``user.home``: the player's own ModTheSpire settings stay unread and
       unwritten, as under ``-Duser.home`` elsewhere), and ``PYTHONUTF8=1`` for the agent the game starts (its logs
       and the game's text are UTF-8, not the console's code page);
-    - ``SteamAppId`` and ``SteamGameId`` removed, so that the game's folder (which holds no ``steam_appid.txt``) never
-      connects to Steam whatever started this process: no Workshop item is found (the three mods are the ``mods/``
-      copies) and the agent's runs never reach the player's Steam account."""
+    - inherited ``SteamAppId`` and ``SteamGameId`` removed. Only ``launch --steam`` sets them for the game."""
     env = dict(os.environ if environ is None else environ)
     for k in [k for k in env if k.lower() in ("steamappid", "steamgameid")]:
         del env[k]

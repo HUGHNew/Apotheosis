@@ -7,6 +7,7 @@ import com.megacrit.cardcrawl.characters.AbstractPlayer;
 import com.megacrit.cardcrawl.core.CardCrawlGame;
 import com.megacrit.cardcrawl.core.Settings;
 import com.megacrit.cardcrawl.dungeons.AbstractDungeon;
+import com.megacrit.cardcrawl.integrations.DistributorFactory;
 import com.megacrit.cardcrawl.map.MapRoomNode;
 import com.megacrit.cardcrawl.neow.NeowEvent;
 import com.megacrit.cardcrawl.orbs.AbstractOrb;
@@ -110,7 +111,7 @@ public class RngStatePatch {
    * hints} in {@code selfsts}, T, {@code -Dselfsts.hints=off}), and CommunicationMod's {@code click} at a first-time tip
    * presses its button ({@link TipPatch}: in a window of any shape, so also in full screen; 2026-12-24).
    */
-  public static final int VERSION = 26;
+  public static final int VERSION = 27;
 
   public static java.util.HashMap<String, Object> Postfix(java.util.HashMap<String, Object> __result) {
     // The recovery's side value shop_seen: the shop screen is looked for at every message built, as at every
@@ -138,6 +139,12 @@ public class RngStatePatch {
     mod.put("portal_open", PortalGatePatch.OPEN);
     mod.put("communication_mod", SurroundedFacingPatch.communicationModVersion());
     mod.put("final_act", Settings.isFinalActAvailable);
+    if (Boolean.getBoolean("selfsts.local")) {
+      mod.put("seed_set", Settings.seedSet);
+      mod.put("save_slot", CardCrawlGame.saveSlot);
+      boolean beta = Settings.isBeta || CardCrawlGame.publisherIntegration.getType() == DistributorFactory.Distributor.GOG;
+      mod.put("prefs", beta ? "betaPreferences" : "preferences");
+    }
     ArrayList<Object> burning = new ArrayList<>();
     if (AbstractDungeon.map != null) {
       for (ArrayList<MapRoomNode> row : AbstractDungeon.map) {

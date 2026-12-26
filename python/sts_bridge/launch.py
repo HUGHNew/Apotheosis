@@ -579,7 +579,8 @@ def jvm_command(files: gamedir.GameFiles, game: Path, overlay_port: int | None, 
         "-Dsun.java2d.dpiaware=true",
         *(["-Dfile.encoding=UTF-8"] if gamedir.windows() else []),
         f"-Duser.home={jvm_path(game / 'home')}",
-        *([f"-Dselfsts.hud.port={overlay_port}"] if overlay_port else []),
+        *([f"-Dselfsts.hud.port={overlay_port}",
+           f"-Dselfsts.hud.localization={jvm_path(gamedir.repo_root() / 'mod' / 'localization')}"] if overlay_port else []),
         *(["-Dselfsts.portal=open"] if open_portal else []),
         *([] if autoplay else ["-Dselfsts.autoplay=off"]),
         *([] if hints else ["-Dselfsts.hints=off"]),
@@ -870,10 +871,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                          "--model, that class's network (the table sts_bridge/networks.json; with --model the network's own "
                          "class, and naming another is refused). Default: the Ironclad")
     seed = ap.add_mutually_exclusive_group()
-    seed.add_argument("--seed", help="the game's seed string (SeedHelper, as shown in game); required unless resuming")
+    seed.add_argument("--seed", help="the game's seed string (SeedHelper); optional with --use-local")
     seed.add_argument("--seed-long", type=int, help="the seed as the game's long")
     ap.add_argument("--ascension", type=int, default=None, help="the run's ascension (default 0; a resumed run's is its save's)")
     resume = ap.add_mutually_exclusive_group()
+    resume.add_argument("--use-local", type=int, choices=(0, 1, 2),
+                        help="play and save the native Ironclad profile and settings in slot 0, 1 or 2 "
+                             "(automatic resume; display settings are shared across slots)")
+    ap.add_argument("--recover-local", action="store_true",
+                    help="with --use-local, resume the interrupted session after closing its game and launcher")
     resume.add_argument("--resume", default=None, nargs="?", const=PICK, metavar="RUN_DIR",
                         help="with no RUN_DIR: choose the run and its save in a list in the terminal (the bot's runs, "
                              "Run Resumer's and your run in progress in your game's folder). With RUN_DIR: "
@@ -914,8 +920,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                          "yourself (--advise, P) gets there in under half an hour, then the game freezes or dies. "
                          "messages.ndjson in the run's folder holds every message without it")
     ap.add_argument("--turn-on-screen-shake", action="store_true",
-                    help="the game's screen shake on (off by default since 2026-12-07; the game's own options screen "
-                         "turns it on or off for the rest of a launch, and the next launch starts with it off again)")
+                    help="enable screen shake for this launch (default: off, or the saved setting with --use-local)")
     ap.add_argument("--no-check-jar", dest="check_jar", action="store_false",
                     help="play on any game jar (desktop-1.0.jar). Without it a build other than the one the engine was "
                          "checked against (V2.2, data/profile/jar.sha256) plays with a note when it is V2.2 or newer, and "
@@ -939,8 +944,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--fullscreen", action="store_true",
                     help="the game in full screen, at the screen's own size, for this launch (the window's size is kept for "
                          "the next one); quit the game or let the run end to leave it")
+    ap.add_argument("--steam", action="store_true",
+                    help="let Steam track playtime for this launch only (requires the Steam build and a signed-in client)")
     ap.add_argument("--fps", type=int, default=None,
-                    help="the game's frame cap (vsync off); 10 matches the engine's tick (default: the profile's 60)")
+                    help="frame cap for this launch (vsync off); 10 matches the engine's tick "
+                         "(default: 60, or the saved cap with --use-local)")
     ap.add_argument("--summary", action=argparse.BooleanOptionalAction, default=True,
                     help="print the run's table (sts_bridge.summary) at the end and write summary.txt")
     ap.add_argument("--open-portal", action=argparse.BooleanOptionalAction, default=True,
@@ -1053,16 +1061,28 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                          "waits longer tells a reply that comes a little later from a moment the mod never answers at; "
                          "each line of recover_check.ndjson says how many polls its reply took")
     args = ap.parse_args(argv)
+    if args.recover_local and args.use_local is None:
+        ap.error("--recover-local requires --use-local SLOT")
     if args.resume == PICK:
         args = picked(ap, args)
     resume_error = resume_refusal(args)
     if resume_error:
         ap.error(resume_error)
     args.rng_fix_recorded = resolve_rng_fix(args)
-    if not (args.resume or args.resume_save) and args.seed is None and args.seed_long is None:
+    if args.use_local is not None:
+        if args.mode != "shadow" or args.policy == "replay" or args.character not in (None, "ironclad"):
+            ap.error("--use-local needs an Ironclad shadow run without replay")
+        if args.act1 or args.act3_only:
+            ap.error("--use-local plays the profile's full run; drop --act1 and --act3-only")
+        if args.predict or args.predict_auto:
+            ap.error("--use-local starts from the game's state; drop --predict and --predict-auto")
+        if Path(args.name).name != args.name or args.name in ("", ".", ".."):
+            ap.error("--use-local needs a plain run name")
+        args.character = "ironclad"
+    elif not (args.resume or args.resume_save) and args.seed is None and args.seed_long is None:
         ap.error("one of the arguments --seed --seed-long is required (or --resume to choose a run and a save, --resume "
                  "RUN_DIR --floor N, or --resume-save FILE)")
-    if args.ascension is None:
+    if args.ascension is None and args.use_local is None:
         args.ascension = 0  # (a resumed run's is its save's: `main`)
     args.stop = "act_end" if args.act1 else "none"
     args.final_act = not args.act3_only
@@ -1148,11 +1168,35 @@ def main(argv: list[str] | None = None) -> int:
     if not 0.0 <= args.delay <= MAX_DELAY:  # (NaN too)
         print(f"[launch] --delay {args.delay}: seconds from 0 to {MAX_DELAY:g}", flush=True)
         return 2
+    local = files = None
+    if args.use_local is not None:
+        from .local_profile import LocalProfile
+
+        try:
+            files = gamedir.game_files()
+            local = LocalProfile(files.game_jar, args.use_local)
+            path = local.resume_path(args.recover_local)
+            if path is not None:
+                args.resume_save = str(path)
+                why = resume_refusal(args)
+                if why:
+                    raise ValueError(f"{local.context}: {why}")
+                if args.recover_local:
+                    print(f"[launch] {local.context} from {path.parent.parent.parent}", flush=True)
+            else:
+                args.ascension, args.final_act = local.new_run(args.ascension)
+            print(f"[launch] local slot {local.slot} ({local.name})"
+                  + ("; completing card, relic and boss records in the working copy" if local.needs_unlocks else ""), flush=True)
+        except (ValueError, OSError, SystemExit) as e:
+            print(f"[launch] local slot {args.use_local}: {e}. Check the slot in the game before retrying.", flush=True)
+            return 2
     resume = None
     if args.resume or args.resume_save:
         # A resumed run (`resume_save`): the seed, the ascension and the final act are its save's.
         try:
             resume = resume_save(args)
+            if local and resume["raw"] != local.resume_raw:
+                raise ValueError(f"slot {local.slot} changed during inspection; retry")
         except (ValueError, OSError) as e:
             print(f"[launch] cannot resume: {e}", flush=True)
             return 2
@@ -1163,12 +1207,21 @@ def main(argv: list[str] | None = None) -> int:
         # `UNREADABLE`.)
         args.ascension, args.final_act = facts["ascension"], facts["final_act"]
         seed_str = facts["seed"]
+    elif local and args.seed is None and args.seed_long is None:
+        seed_str = None
     else:
-        seed_str = args.seed.upper() if args.seed else seeds.get_string(args.seed_long)
-    if not seed_str:
+        seed_str = args.seed.upper() if args.seed is not None else seeds.get_string(args.seed_long)
+    if seed_str == "" and not local:
         # Seed 0's string is empty: `start` would get no seed and the game would pick one.
         raise SystemExit("seed 0 has no seed string; pick another")
-    seed_long = seeds.get_long(seed_str)
+    try:
+        seed_long = seeds.get_long(seed_str) if seed_str is not None else None
+    except ValueError as e:
+        print(f"[launch] --seed: {e}; choose a valid game seed")
+        return 2
+    if local and seed_long == 0:
+        print(f"[launch] slot {local.slot}: seed 0 has no seed string; choose a different seed")
+        return 2
     final_act = args.final_act
     if args.policy == "net":
         from .net import export_character
@@ -1246,7 +1299,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
     root = gamedir.repo_root()
     out = root / "runs/bridge" / f"{args.name}_{int(time.time())}"
-    out.mkdir(parents=True)
+    out.mkdir(parents=True, mode=0o700 if local else 0o777)
     job = {
         "mode": args.mode,
         "seed": seed_str,
@@ -1255,13 +1308,19 @@ def main(argv: list[str] | None = None) -> int:
         "policy": args.policy,
         "policy_seed": args.policy_seed,
         "model": model,
-        "fps": args.fps or 60,
+        "fps": args.fps or (int(local.display[2]) if local else 60),
         "pause": args.pause,
         "delay": args.delay,
         **({"macro_delay": args.macro_delay} if args.macro_delay else {}),  # (left out at 0, as before)
         "actions": _actions(args.actions),
         "out": str(out),
     }
+    if local:
+        from . import saves
+
+        job["local_slot"] = local.slot
+        job["local_prefs"] = local.dir.name
+        job["local_seeded"] = saves.decode(resume["raw"])["seed_set"] if resume else seed_str is not None
     played = NETWORKS.of(model, root) if model else None
     if played is not None and played.caps:
         job["caps"] = played.caps  # (`networks.Network.caps`)
@@ -1301,7 +1360,7 @@ def main(argv: list[str] | None = None) -> int:
     recovery = recover_mode(args)
     refusal = refusal_mode(args)  # (the refusal's resync under autoplay: its own switch, `refusal_mode`)
     # (A resumed run joins the game through the same wire: `agent._play`'s attach.)
-    canon = args.mode == "shadow" and bool(recovery or args.recover_check or args.recover_adopt_every or resume or refusal)
+    canon = args.mode == "shadow" and bool(local or recovery or args.recover_check or args.recover_adopt_every or resume or refusal)
     # The overlay's one port (the JVM's -Dselfsts.hud.port): the W display's packets, the advisor's and the recovery's
     # requests go there (`sts_bridge.overlay`).
     port = free_udp_port() if (w_model or advisor or canon) and args.mode == "shadow" else None
@@ -1331,7 +1390,7 @@ def main(argv: list[str] | None = None) -> int:
 
             (out / CANON_FIELDS).write_text(canonical_fields_json()[0])  # (the mod's writer reads it: -Dselfsts.canon.fields)
         except (ImportError, AttributeError) as e:  # (a native build older than the reader's: the run plays without)
-            if resume is not None:
+            if resume is not None or local:
                 print(f"[launch] cannot resume: the engine's build has no canonical_fields_json ({type(e).__name__}): "
                       "a resumed run needs the engine's state reader (rebuild: uv sync)", flush=True)
                 return 2
@@ -1347,12 +1406,15 @@ def main(argv: list[str] | None = None) -> int:
     # development checkout's own game directory and bridge mod jar (SELFSTS_GAME_DIR, SELFSTS_MOD_JAR,
     # SELFSTS_LAUNCH_JAR): a worktree tries a mod build without touching the installed jar or a game the main checkout runs.
     try:
-        files = gamedir.game_files(root)
+        files = files or gamedir.game_files(root)
     except SystemExit as e:
         print(f"[launch] {e}", flush=True)
         return 2
-    game = files.game_dir
+    game = out / "local-game" if local else files.game_dir
     mod_jar = files.bridge_mod if os.environ.get("SELFSTS_MOD_JAR") else None
+    if local and (gamedir.mod_version(files.bridge_mod) or 0) < 27:
+        print("[launch] --use-local needs bridge mod version 27 for clean shutdown; rebuild java/bridge-mod/build.sh")
+        return 2
     if resume is not None:
         # The jar the game will load (`gamedir.prepare` copies it in): a version older than 23 never presses Continue,
         # and the run would wait at the main menu.
@@ -1393,11 +1455,25 @@ def main(argv: list[str] | None = None) -> int:
         ready = line
     pinned = tuple(int(x) for x in json.loads((root / "data/profile/profile.json").read_text())["display_config"][:2]) \
         if args.window == "default" else None
+    if local:
+        try:
+            local.check_source()
+            local.backup(out)
+        except (ValueError, OSError) as e:
+            print(f"[launch] slot {local.slot}: backup failed: {e}; check {out}")
+            return 2
     sized = gamedir.prepare(game, files, agent, check_jar=args.check_jar, fps=args.fps, final_act=final_act,
                             mod_jar=mod_jar, window=pinned if args.window == "default" else args.window,
                             verbose=args.verbose_game_log, rng_fix=args.rng_fix,
                             screen_shake=args.turn_on_screen_shake, **({"fullscreen": True} if args.fullscreen else {}))
-    if resume is not None:
+    if local:
+        try:
+            local.stage(window=pinned if args.window == "default" else args.window, fullscreen=args.fullscreen,
+                        fps=args.fps, screen_shake=args.turn_on_screen_shake)
+        except (ValueError, OSError) as e:
+            print(f"[launch] slot {local.slot}: cannot prepare copy: {e}; check {out}")
+            return 2
+    elif resume is not None:
         from . import saves
 
         saves.place(resume["raw"], game)  # (after `prepare` emptied saves/: the name the game reads, slot 0)
@@ -1406,11 +1482,15 @@ def main(argv: list[str] | None = None) -> int:
     # (and so the agent's and its workers') with the flag, and one left in the shell is removed without it. Only the
     # game's: this process makes no game, and the engine itself reads no environment (`agent_env`).
     env = agent_env(game, root, args.rng_fix)
+    if args.steam:
+        env["SteamAppId"] = env["SteamGameId"] = "646570"
     try:
         cmd = jvm_command(files, game, port, args.open_portal, autoplay=not args.advise, rng_fix=args.rng_fix,
                           **({"continue_save": True} if resume is not None else {}), **({} if args.hints else {"hints": False}))
         if canon:
             cmd = with_canon_fields(cmd, out / CANON_FIELDS)
+        if local:
+            cmd.insert(1, "-Dselfsts.local=true")
     except ValueError as e:
         print(f"[launch] {e}", flush=True)
         return 2
@@ -1419,7 +1499,8 @@ def main(argv: list[str] | None = None) -> int:
     entry = NETWORKS.of(model, gamedir.repo_root()) if w_model else None
     w_note = entry.w_note if entry and not args.w_model else None
     v_note = entry.v_note if entry and v_model and not args.w_model and not args.v_model else None
-    print(f"[launch] {out.name}: seed {seed_str} ({seed_long}), A{args.ascension}, mode {args.mode}"
+    seed_line = f"{seed_str} ({seed_long})" if seed_str is not None else "chosen by the game"
+    print(f"[launch] {out.name}: seed {seed_line}, A{args.ascension}, mode {args.mode}"
           f"{f', the {character}' if character != 'ironclad' else ''}"
           f"{', full run' if args.stop == 'none' else ''}{', heart run (the final act on)' if final_act else ''}"
           f"{', the RNG Fix mod on' if args.rng_fix else ''}"
@@ -1435,6 +1516,7 @@ def main(argv: list[str] | None = None) -> int:
           f"{', starting with you playing' if args.advise else ''}"
           f"{', the hints hidden' if advisor and not args.hints else ''}"
           f"{', full screen' if args.fullscreen else ''}"
+          f"{', Steam requested' if args.steam else ''}"
           f"{', the recovery after losing track on' + (' under autoplay too' if recovery == 'always' else '') if recovery else ''}"
           f"{f', the mod state checked every {args.recover_check} decisions' if args.recover_check else ''}"
           f"{f', the mod state adopted every {args.recover_adopt_every} decisions' if args.recover_adopt_every else ''}"
@@ -1447,9 +1529,22 @@ def main(argv: list[str] | None = None) -> int:
     # A resumed run starts with the saves before its join (`inherited_checkpoints`), the index's head.
     from .saves import Checkpoints
 
-    checkpoints = Checkpoints(game / "saves", out / "saves", inherited=inherited_checkpoints(resume, out / "saves")).start()
+    checkpoints = Checkpoints(game / "saves", out / "saves", inherited=inherited_checkpoints(resume, out / "saves"))
     with open(out / "game.log", "wb") as log:
-        proc = subprocess.Popen(cmd, cwd=game, env=env, stdout=log, stderr=subprocess.STDOUT, **popen_kwargs())
+        if local:
+            try:
+                local.begin(job)
+            except (OSError, ValueError) as e:
+                print(f"[launch] cannot start slot {local.slot}: {e}")
+                return 2
+        checkpoints.start()
+        try:
+            proc = subprocess.Popen(cmd, cwd=game, env=env, stdout=log, stderr=subprocess.STDOUT, **popen_kwargs())
+        except OSError:
+            checkpoints.stop()
+            if local:
+                local.finish(launched=False)
+            raise
     result_path = out / "result.json"
     started = time.monotonic()
     deadline = started + args.timeout
@@ -1457,18 +1552,35 @@ def main(argv: list[str] | None = None) -> int:
     rc = 2
     idle = IdleWatch(out, idle_limit(args.idle_timeout, job, ready))
     agent_log = AgentLog(out / "agent.log")
+    result = None
+    exited = False
+    interrupted = False
+    quit_requested = False
     try:
         while True:
             agent_log.poll()
-            if result_path.exists():
+            if result is None and result_path.exists():
                 agent_log.poll()  # the lines logged since the loop's last poll, before the result
                 result = json.loads(result_path.read_text())
                 print(f"[launch] result: {json.dumps(result)}", flush=True)
                 rc = 0 if result.get("ok") else 1
-                break
+                if not local:
+                    break
+                if result.get("ok") and result.get("outcome") in ("VICTORY", "DEATH"):
+                    if not args.keep_open:
+                        (game / "local-finish").touch()
+                    print("[launch] waiting for the game's return to menu and clean shutdown", flush=True)
+                elif result.get("class") == "manual" or result.get("why") == "the game closed stdin":
+                    # Save & Quit can reach the agent a frame before the mod exits at the menu.
+                    deadline = min(deadline, time.monotonic() + 20)
+                else:
+                    interrupted = True
+                    break
             if proc.poll() is not None:
                 agent_log.poll()
-                print(f"[launch] the game exited (rc {proc.returncode}) without a result; see {out / 'game.log'}")
+                exited = proc.returncode == 0
+                if not local or not exited:
+                    print(f"[launch] the game exited (rc {proc.returncode}) without a result; see {out / 'game.log'}")
                 break
             if not human and ((out / "human").exists() or (out / "paced").exists()):
                 # The key handed the run to a human, or the network plays slowed down for watching (--delay, the game's
@@ -1477,6 +1589,7 @@ def main(argv: list[str] | None = None) -> int:
             if time.monotonic() > deadline:
                 agent_log.poll()
                 print(f"[launch] timeout after {max(args.timeout, ADVISE_TIMEOUT) if human else args.timeout:.0f} s; see {out}")
+                interrupted = True
                 break
             if idle.over():
                 agent_log.poll()
@@ -1487,13 +1600,53 @@ def main(argv: list[str] | None = None) -> int:
                         f.write(f"[launch] {why}\n")
                 except OSError:
                     pass
+                interrupted = True
                 break
             time.sleep(0.5)
+    except KeyboardInterrupt:
+        if not local:
+            raise
+        quit_requested = True
     finally:
         agent_log.poll()
+        if local and not exited and (quit_requested or not args.keep_open):
+            try:
+                if proc.poll() is None:
+                    print("[launch] closing the game and waiting for its saves", flush=True)
+                    (game / "local-quit").touch()
+                    exited = proc.wait(timeout=20) == 0
+                else:
+                    exited = proc.returncode == 0
+            except (OSError, subprocess.TimeoutExpired) as e:
+                print(f"[launch] could not confirm shutdown: {e}")
         if not args.keep_open and proc.poll() is None:
             stop_game(proc)
         checkpoints.stop()
+    if local:
+        try:
+            if not exited:
+                raise ValueError("no confirmed clean exit")
+            if result is None and result_path.is_file():
+                result = json.loads(result_path.read_bytes())
+                if not isinstance(result, dict):
+                    raise ValueError("invalid result.json")
+                if not result.get("ok") and result.get("class") != "manual" and result.get("why") != "the game closed stdin":
+                    interrupted = True
+            saved = local.commit(job, result, interrupted=interrupted)
+            local.finish()
+        except (OSError, ValueError) as e:
+            print(f"[launch] slot {local.slot} write-back stopped: {e}. Check {game} and {local.backup_dir}. "
+                  f"After closing the game, try ./play --use-local {local.slot} --recover-local", flush=True)
+            rc = 2
+        else:
+            if saved is not None and not interrupted:
+                try:
+                    result_path.write_text(json.dumps(saved, indent=2) + "\n")
+                except OSError as e:
+                    print(f"[launch] cannot record the session summary: {e}")
+            print(f"[launch] saved slot {local.slot}; backup: {local.backup_dir}", flush=True)
+            if not interrupted:
+                rc = 0
     if args.summary:
         try:
             from . import summary

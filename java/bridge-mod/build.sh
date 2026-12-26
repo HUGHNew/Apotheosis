@@ -132,13 +132,14 @@ echo "installed $launch_jar"
 # (Every source of the tree, as the oracle's build collects them, read as UTF-8: the sources hold "§".)
 find "$root/java/canon/src" -name '*.java' | sort > "$out/canon-sources.txt"
 javac --release 8 -encoding UTF-8 -nowarn -cp "$sts_jar" -d "$out/classes" @"$out/canon-sources.txt"
-javac --release 8 -nowarn -cp "$cp:$out/classes" -d "$out/classes" "$here"/src/selfsts/bridge/*.java
+javac --release 8 -encoding UTF-8 -nowarn -cp "$cp:$out/classes" -d "$out/classes" "$here"/src/selfsts/bridge/*.java
 # The facing patch's anchors against this CommunicationMod.jar (as ModTheSpire would run them).
 javac -nowarn -cp "$cp:$out/classes" -d "$out/check" "$here/check/AnchorCheck.java"
 java -cp "$cp:$out/classes:$out/check" AnchorCheck "$sts_jar" "$out/classes" "$commod_jar"
 # The HUD overlay's channel (its listener and parser; the drawing needs the game).
-javac -nowarn -cp "$cp:$out/classes" -d "$out/check" "$here/check/HudCheck.java" "$here/check/DeckCheck.java"
-java -cp "$cp:$out/classes:$out/check" HudCheck
+cp -R "$root/mod/localization" "$out/classes/selfsts/bridge/"
+javac -encoding UTF-8 -nowarn -cp "$cp:$out/classes" -d "$out/check" "$here/check/HudCheck.java" "$here/check/DeckCheck.java"
+(cd "$out" && java -cp "$cp:classes:check" HudCheck)
 cp "$here/ModTheSpire.json" "$out/classes/"
 # The mod's version where the launcher reads it (python/sts_bridge/gamedir.py mod_version; a resumed run needs 23).
 version="$(sed -n 's/^  public static final int VERSION = \([0-9][0-9]*\);$/\1/p' "$here/src/selfsts/bridge/RngStatePatch.java")"

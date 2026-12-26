@@ -67,7 +67,7 @@ final class LogPanel {
   }
 
   final List<Row> rows = new ArrayList<>();
-  String title = "Last rooms";
+  String title = HudText.get("log.title");
   int maxLines = 9;
   float width = 600.0F;
   boolean onScreens;
@@ -137,7 +137,7 @@ final class LogPanel {
         }
       }
       if (o.has("title")) {
-        p.title = o.get("title").isJsonNull() ? null : clip(o.get("title").getAsString(), 40);
+        p.title = o.get("title").isJsonNull() ? null : HudText.title("log.title", clip(o.get("title").getAsString(), 40));
       }
       if (o.has("max_lines")) {
         p.maxLines = Math.max(1, Math.min(40, o.get("max_lines").getAsInt()));

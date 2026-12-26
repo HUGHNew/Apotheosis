@@ -340,6 +340,24 @@ def index(run_dir: Path) -> list[dict]:
     return entries
 
 
+def verify_latest(run_dir: Path, raw: bytes, facts: dict) -> None:
+    """Require the last observed checkpoint, including same-floor saves and the bytes on disk."""
+    folder = run_dir / "saves"
+    entries = json.loads((folder / INDEX).read_bytes())
+    if (not isinstance(entries, list) or not entries
+            or any(not isinstance(e, dict) or type(e.get("floor")) is not int or e["floor"] > facts["floor"]
+                   for e in entries)):
+        raise ValueError("missing, invalid or newer checkpoint")
+    last = entries[-1]
+    name = last.get("file")
+    if (not isinstance(name, str) or Path(name).name != name or not name.endswith(".autosave")
+            or last.get("source") != save_name() or last.get("inherited")
+            or any(last.get(k) != facts[k] for k in INDEX_FACTS)
+            or last.get("sha256") != hashlib.sha256(raw).hexdigest()
+            or (folder / name).is_symlink() or (folder / name).read_bytes() != raw):
+        raise ValueError("autosave does not match the latest checkpoint")
+
+
 def floors_line(entries: list[dict]) -> str:
     """The floors a run's checkpoints offer, for an error: room entries (Neow's at floor 0) and after a fight."""
     def fl(kinds) -> str:

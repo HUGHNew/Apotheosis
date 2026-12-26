@@ -28,8 +28,8 @@ import java.util.List;
  * otherwise looks for under Steam's default folders and, finding no Steam install (GOG; another drive), leaves
  * null: {@code ProcessBuilder} then throws a NullPointerException that {@code Loader.main} does not catch, and the
  * game never starts. With {@code installDir} set the helper runs on the game's own Java wherever it is installed.
- * (It finds no Workshop item: the bridge's folder holds no steam_appid.txt and launch.py removes SteamAppId from the
- * environment, so the mods are the copies in the mods' folder.)</li>
+ * By default the helper finds no Workshop items. The bridge folder has no steam_appid.txt and only
+ * {@code --steam} sets SteamAppId for the game.</li>
  * </ul>
  * This class lives in a jar of its own, not the bridge mod's: ModTheSpire's class loader asks its parent (the JVM's
  * class path) first, and a mod's classes must be loaded by ModTheSpire's loader, which sees the game's.

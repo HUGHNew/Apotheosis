@@ -45,6 +45,7 @@ uv run python setup_game.py  # finds your game and the three mods, and writes wh
 ./play --advise              # you play; the network advises (P hands the run to it and back)
 ./play --advise --no-hints   # you play with the win probability alone: no spoilers (T shows the hints)
 ./play --resume              # choose a save to resume from
+./play --steam               # let Steam track playtime for this launch only
 ./play --window 1600x900     # the window's size (16:9; remembered for the next runs)
 ./play --fullscreen          # full screen, for this run
 ./play --ascension 0         # another ascension (the network was trained at 20)
@@ -74,6 +75,41 @@ Saves supported include:
 - own runs from the mod
 - Slay the Spire's own autosave (could only resume from the latest floor)
 - RunResumer's saved runs
+
+## Playing on a native save slot
+
+```sh
+./play --use-local 0
+./play --use-local 1 --advise
+```
+
+**This writes progress back to the selected game profile.** Close other instances of the game first. Choose an
+existing slot (0, 1 or 2). The bridge continues its standard Ironclad run automatically. If card, relic or boss records
+are missing, finish or abandon any active run in the game first. When starting a new run, the bridge fills in
+card and relic unlocks and marks all nine bosses as seen in a working copy. Character unlocks and progression follow the game.
+
+New runs use the profile's Ironclad ascension and Act 4 availability. An explicit `--seed` or `--seed-long` makes
+the run subject to the game's seeded-run restrictions. To stop mid-run, close the game normally or press Ctrl+C
+once and wait for the launcher to confirm the save. The game resumes from its latest autosave.
+
+The selected slot keeps its language, gameplay options, audio, keyboard and controller bindings, and card art.
+Display settings in `info.displayconfig` are **shared across slots**. The game remembers `--window`, while
+`--fullscreen`, `--fps` and `--turn-on-screen-shake` apply to one launch. The bridge keeps its own tutorial
+settings and disables data upload in the working copy. Both stay separate from your saved preferences.
+
+If the agent fails or times out, the launcher asks the game to flush its saves. After a confirmed shutdown
+and a matching checkpoint, the launcher reports the saved slot and keeps the original failure status.
+Run the same command again to continue from the autosave.
+
+If shutdown or write-back fails, the next launch stops at a pending session. Close the previous game and
+launcher first. For slot 1, run `./play --use-local 1 --recover-local`. This checks the original profile,
+run identity and latest checkpoint, then loads the autosave into a fresh working copy. Native files stay
+unchanged until a successful write-back. Progress since the last autosave is lost.
+
+If verification fails, inspect `local-backup/`, `local-game/` and `saves/` under the printed run directory.
+The backup manifest lists original SHA-256 hashes and marks absent files with `null`. To keep the native slot
+and set the interrupted session aside, move `runs/bridge/local-1.pending` out of the way (use your slot number).
+Keep these files private, as they contain player data.
 
 # Enjoy!
 Please file issues if you encounter bugs or setup problems. I will try to help, but no guarantees.
@@ -147,9 +183,9 @@ uv run python setup_game.py --mods ~/Downloads/sts-mods      # a folder holding 
 
 It copies nothing, links nothing and changes nothing in your install: it writes `game.json`, a list of five paths (the
 game's `desktop-1.0.jar`, the game's own Java, and the three mods' jars) that you can also edit by hand; it is JSON,
-so on Windows write a path's backslashes twice (`C:\\Games\\...`) or use forward slashes. `./play` starts the game's
+so on Windows write a path's backslashes twice (`C:\\Games\\...`) or use forward slashes. By default `./play` starts the game's
 Java from where it is, and runs the game in `bridge-game/` here with its own profile, its own settings and small
-copies of the mods' jars, so your saves, your unlocks and your ModTheSpire settings are never touched. Run
+copies of the mods' jars. Only `--use-local` writes back to a native slot. Run
 `setup_game.py` again if the game or a mod moves.
 
 To check that the network computes what it should on your machine, run
@@ -179,6 +215,7 @@ uv sync --reinstall-package self-sts-engine      # again after each change to cr
 
 ```sh
 ./play                       # a random seed
+./play --steam               # let Steam track playtime for this launch only
 ./play --seed 1A2B3C         # a seed of your choice (the game's seed string)
 ./play --advise              # you play; the network advises (P hands the run to it and back)
 ./play --advise --no-hints   # you play with the win probability alone: no spoilers (T shows the hints)
@@ -193,6 +230,11 @@ The game window opens a few seconds after you start, and closes by itself when t
 prints the run as a table: each floor, the choices made, HP, gold, and the win probability. Each run's records go to
 `runs/bridge/<name>_<time>/`: `summary.txt` (that table), `messages.ndjson` (every message between the game and the
 agent), `agent.log` and `game.log`.
+
+For `--steam`, use the Steam build and sign in to Steam before launching. Check that Steam shows Slay the Spire
+as running. This enables the game's Steam integration, including activity status. The flag leaves the save slot
+unchanged and does not carry over to the next launch. If you manually added `bridge-game/steam_appid.txt`, remove
+it to keep ordinary launches disconnected.
 
 If the game freezes while the network plays, it is closed after 10 minutes in which nothing was played (30 minutes with
 `--search`, 2 hours where the search runs on the CPU); `--idle-timeout SECONDS` changes that, 0 turns it off. The clock
@@ -298,7 +340,7 @@ the player toward the target in the Shield and Spear fight, as the game's own cl
 | `python/sts_bridge/` | the agent: the game connection, the shadow, the network in numpy, the panels |
 | `crates/`, `engine/` | the engine: the game's rules in Rust (`crates/`) and its Python package (`engine/`: `sts_env`; prebuilt for Windows, Linux and Apple silicon) |
 | `python/sts_train/` | the modules of the trainer that the agent reads at play time: three for the network alone, and the search's code and the network's model for `--search full` (the training code is not included) |
-| `data/profile/` | the pinned game profile every run starts from, and the game jar's checksum |
+| `data/profile/` | the default game profile, native mode's card, relic and boss lists, and the game jar's checksum |
 
 ## License
 

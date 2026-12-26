@@ -42,7 +42,7 @@ def launch_argv(argv: list[str], rng: random.Random | None = None) -> list[str]:
     """`sts_bridge.launch`'s arguments for ``./play ARGV``: the network at Ascension 20, a random seed (a positive
     63-bit long, as the game's own) unless ``argv`` names one, then ``argv``; a resumed run (`resumes`) the network
     alone, its seed and ascension being its save's."""
-    if resumes(argv):
+    if resumes(argv) or _names(argv, ("--use-local",)):
         return ["--policy", "net", *argv]
     seed = [] if has_seed(argv) else ["--seed-long", str((rng or random.SystemRandom()).getrandbits(63) or 1)]
     return ["--policy", "net", "--ascension", "20", *seed, *argv]

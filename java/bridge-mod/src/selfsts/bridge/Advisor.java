@@ -389,6 +389,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
           // (a delay that is no number costs the payload its delay alone)
         }
       }
+      HudText.current().translate(p);
       latest = p;
       receivedAt = System.nanoTime();
       return true;
@@ -442,7 +443,8 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
 
   /** A delay as the panel shows it: {@code 0 s}, {@code 0.25 s}, {@code 1 s}. */
   public static String delayText(float d) {
-    return (d == (float) Math.rint(d) ? String.valueOf((int) d) : String.valueOf(d)) + " s";
+    String n = d == (float) Math.rint(d) ? String.valueOf((int) d) : String.valueOf(d);
+    return HudText.get("advisor.seconds").replace("{n}", n);
   }
 
   /**
@@ -460,17 +462,17 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     }
     List<HudOverlay.Line> out = new ArrayList<>();
     HudOverlay.Line title = new HudOverlay.Line();
-    title.texts.add(autoplay ? "Autoplay" : "You play");
+    title.texts.add(HudText.get(autoplay ? "advisor.auto" : "advisor.manual"));
     title.colors.add(autoplay ? "title" : "adv");
-    title.texts.add("   " + keyName + (autoplay ? ": take over" : ": autoplay"));
+    title.texts.add("   " + HudText.get(autoplay ? "advisor.takeOver" : "advisor.start").replace("{key}", keyName));
     title.colors.add("dim");
     if (!autoplay) {
-      title.texts.add("   " + hintsKeyName + (hintsShown ? ": hide hints" : ": show hints"));
+      title.texts.add("   " + HudText.get(hintsShown ? "advisor.hideHints" : "advisor.showHints").replace("{key}", hintsKeyName));
       title.colors.add("dim");
     }
     float d = delay;
     if (autoplay && d >= 0.0F) {  // (the network's pace: said while it plays; with the hints' key the line would not fit)
-      title.texts.add("   [ ]: delay " + delayText(d));
+      title.texts.add("   " + HudText.get("advisor.delay").replace("{time}", delayText(d)));
       title.colors.add("dim");
     }
     out.add(title);

@@ -19,6 +19,7 @@ import threading
 import time
 import traceback
 from collections import Counter
+from contextlib import ExitStack
 from pathlib import Path
 
 from .search_torch import SearchFailed  # (torch-free: the full search's stop, `search_torch` module docs)
@@ -93,6 +94,7 @@ ASKING = "Waiting for the game to report its state, to follow it again"
 # sent again and again and answered once the view closes).
 PEEKED = "the game shows a state the agent cannot explain (at a screen the player may only be looking at)"
 PEEK_ASK = frozenset({"MAP", "CARD_REWARD"})
+VIEW_SCREENS = PEEK_SCREENS - PEEK_ASK - {"FTUE"}
 # A resumed run (``launch --resume``, ``--resume-save``; the job's ``attach``): the bridge mod's first version that presses
 # the main menu's Continue (its ``ContinuePress``, under ``-Dselfsts.continue=on``).
 ATTACH_MOD_VERSION = 23
@@ -126,11 +128,11 @@ class _Adopted(BaseException):
         self.msg, self.lost, self.held = msg, lost, held
 
 
-def start_command(character: str, ascension: int, seed: str) -> str:
+def start_command(character: str, ascension: int, seed: str | None) -> str:
     """CommunicationMod's ``start`` of the job's run: ``start CLASS A SEED``, the class as the env names it (``ironclad``,
     ``silent``, ``defect``, ``watcher``: CommunicationMod matches ``PlayerClass`` names without case and takes ``silent``
     for ``THE_SILENT``, its CommandExecutor.java:330-338, confirmed on the Mac 2026-11-24)."""
-    return f"start {character} {ascension} {seed}"
+    return f"start {character} {ascension}" + (f" {seed}" if seed is not None else "")
 
 
 def soul_bound(gs: dict) -> set[str]:
@@ -221,8 +223,9 @@ class Link:
     The file ``held`` stands in ``out`` while the game says a human holds the run (``selfsts.autoplay`` false):
     `launch.IdleWatch` leaves such a run alone."""
 
-    def __init__(self, out: Path):
+    def __init__(self, out: Path, *, local=False):
         self.held = out / "held"
+        self.game_over = out / "local-game/local-ended" if local else None
         self.autoplay = True
         self.messages = Record(out / "messages.ndjson")
         self.log_file = open(out / "agent.log", "a", buffering=1)
@@ -269,7 +272,12 @@ class Link:
         canon = canon_of(msg)
         if canon is not None:
             self.canons[canon["seq"]] = (canon, msg)
-        plays = ((msg.get("game_state") or {}).get("selfsts") or {}).get("autoplay", self.autoplay)
+        state = msg.get("game_state") or {}
+        if self.game_over is not None and state.get("screen_type") == "GAME_OVER":
+            # A crash may precede both result.json and the game's history record.
+            self.game_over.touch()
+            self.game_over = None
+        plays = (state.get("selfsts") or {}).get("autoplay", self.autoplay)
         if plays != self.autoplay:
             self.autoplay = plays
             try:
@@ -366,6 +374,13 @@ def attach_run(job: dict, link: Link) -> tuple[dict | None, str | None]:
     return None, (f"the game stayed at the main menu for {ATTACH_MENU_POLLS * ATTACH_MENU_PACE:.0f} s: the bridge mod (version "
                   f"{ATTACH_MOD_VERSION}, -Dselfsts.continue=on) did not press Continue, or the game refused the save "
                   "(game.log says which; java/bridge-mod/build.sh rebuilds the mod)")
+
+
+def viewing(msg: dict) -> bool:
+    """A view covering play, even when screen_type is NONE and the mod reports idle."""
+    gs = msg.get("game_state") or {}
+    name = gs.get("screen_name")
+    return bool(gs.get("is_screen_up", True)) and (name in VIEW_SCREENS or name == "MAP" and gs.get("room_phase") == "COMBAT")
 
 
 def at_tip(msg: dict | None) -> bool:
@@ -611,6 +626,18 @@ def run_shadow(job: dict, link: Link) -> dict:
         # The job's class (``launch --character``; absent: the base's, the Ironclad's by default).
         env_base = with_character(env_base, job.get("character", character_of(env_base)))
 
+    # A local game chooses its own random seed. Search and Shadow both need the actual long.
+    first = None
+    if "local_slot" in job and not job.get("attach"):
+        from . import seeds
+
+        first = start_run(job, link)
+        state = (first or {}).get("game_state") or {}
+        actual = state.get("seed")
+        if type(actual) is not int or not actual or job["seed_long"] not in (None, actual):
+            return {"ok": False, "why": "the local game's seed is missing or different"}
+        job.update(seed=seeds.get_string(actual), seed_long=actual)
+        link.log(f"local run: seed {job['seed']} ({actual})")
     search_kw = None
     if policy == "net" and job.get("search") == "full":
         # The full-strength search by the trainer's own code (`search_torch`'s module docs; torch: this interpreter is
@@ -689,7 +716,6 @@ def run_shadow(job: dict, link: Link) -> dict:
         if (meta.get("encoding") or {}).get("paths") and live > trained:
             link.log(f"the network's schema {trained} is older than the env's {live}: it reads the map paths at its own "
                      "columns (since 1.20 green_key counts Wing Boots' charges, which it never saw)")
-    steps = open(out / "steps.ndjson", "a", buffering=1)
     wtrack = None
     if job.get("w_model"):
         from .wtrack import from_job as w_from_job
@@ -708,8 +734,8 @@ def run_shadow(job: dict, link: Link) -> dict:
             link.log("advisor off: " + traceback.format_exc())
     result = {"ok": False, "why": "the agent stopped"}
     try:
-        result = _play(job, link, sh, choose, out, steps, full, final_act, predicted, player, wtrack,
-                       adv)
+        with ExitStack() as files:
+            result = _play(job, link, sh, choose, out, files, full, final_act, predicted, player, wtrack, adv, first)
     finally:
         if job.get("resume"):
             # (launch --resume, --resume-save: where the run was joined. Launch prints the result on the terminal, which a
@@ -796,8 +822,8 @@ def _search_player(job: dict, net, search_kw: tuple, final_act: bool, stop: str,
     return player
 
 
-def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=None, wtrack=None,
-          adv=None) -> dict:
+def _play(job, link, sh, choose, out, files, full, final_act, predicted, player=None, wtrack=None,
+          adv=None, first=None) -> dict:
     """`run_shadow`'s loop (its docs), with the W display (``wtrack``, or None)
     told of each decision and the
     search's decisions (``player``, the `search.Player` inside ``choose``, or None) recorded.
@@ -855,10 +881,14 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
     from .recover import decision_index, input_index
     from .translate import Translator, Unsupported, offered
 
+    steps = files.enter_context(open(out / "steps.ndjson", "a", buffering=1))
     # A resumed run (the job's ``attach``: `attach_run`, then the attach below): the bridge mod presses Continue on the
     # save and the shadow adopts the loaded game's state; else the job's seeded run from Neow (`start_run`).
-    attach = bool(job.get("attach"))
-    if attach:
+    # Adopt Neow too. A native profile may offer only the two mini blessings.
+    attach = bool(job.get("attach")) or first is not None
+    if first is not None:
+        msg = first
+    elif attach:
         msg, why = attach_run(job, link)
         if msg is None:
             return {"ok": False, "class": "attach", "why": why}
@@ -891,7 +921,7 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
             return {"ok": False, "class": "mod",
                     "why": f"a resumed run needs the bridge mod's version {ATTACH_MOD_VERSION} (it presses Continue); the "
                            f"game runs version {mod.get('version', 1)}: rebuild it with java/bridge-mod/build.sh"}
-        floor = (job.get("resume") or {}).get("floor")
+        floor = (job.get("resume") or {}).get("floor", 0 if first is not None else None)
         want = (job["seed_long"], job["ascension"], PLAYER_CLASS.get(sh.character), floor)
         got = (loaded.get("seed"), loaded.get("ascension_level"), loaded.get("class"),
                loaded.get("floor") if floor is not None else None)
@@ -899,6 +929,14 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
             return {"ok": False, "class": "attach",
                     "why": f"the game loaded another run (seed {got[0]}, A{got[1]}, {got[2]}, floor {got[3]}) than the "
                            f"save's (seed {want[0]}, A{want[1]}, {want[2]}, floor {want[3]})"}
+        if "local_slot" in job:
+            if (mod.get("final_act") is not final_act or mod.get("seed_set") is not job["local_seeded"]
+                    or mod.get("save_slot") != 0 or mod.get("prefs") != job["local_prefs"]):
+                return {"ok": False, "class": "attach", "why": "local slot, seed mode or final act differs"}
+            job["local_verified"] = True
+            tmp = out / "job.json.tmp"
+            tmp.write_text(json.dumps(job, indent=2) + "\n")
+            tmp.replace(out / "job.json")
     if final_act and mod.get("version", 1) < 4:
         return {"ok": False, "class": "mod",
                 "why": f"a heart run needs the bridge mod's version 4 (the Surrounded facing patch, the final act's fields); "
@@ -975,6 +1013,7 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                          "state checks; the run plays on")
             else:
                 rq = recover.Requests(ask, link, out, link.log)
+                files.callback(rq.close)
                 link.log(f"recover: {recovery}" + (f", the game's state checked every {check_every} decisions" if check_every else "")
                          + (f", adopted every {adopt_every} decisions" if adopt_every else "")
                          + (", a refused command resynced (refusal_resync)" if refusal_on else ""))
@@ -1101,7 +1140,7 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                        character=sh.character) + costs(st, ep.kind)
 
     def settled_diffs(hazard: str | None = None, courier: tuple | None = None,
-                      replay: tuple | None = None, tail: dict | None = None, hand: int = 0) -> tuple[list[str], int]:
+                      replay: tuple | None = None, tail: dict | None = None, last: bool = False) -> tuple[list[str], int]:
         """Compares; while the states differ, lets the game run a few frames (``wait``) and
         compares again. The engine completes the DEFERRED effects (turn 1's intents, cards
         flying to a pile) at the decision boundary (DESIGN §4.7, O12); the real game completes
@@ -1135,11 +1174,23 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
         standing still differed: a result reported late, or a surplus message read first, settles within a poll or
         two."""
         allowed = HAZARD_STREAMS.get(hazard, frozenset())
-        nonlocal msg, courier_failed, soul_failed, replay_failed, tail_failed
+        nonlocal msg, courier_failed, soul_failed, replay_failed, tail_failed, in_hand
+        held_at_start = in_hand
         waits, still = 0, 0
         resynced: set[str] = set()
         repaired = False
         while True:
+            # P can change hands while the input or any of its waits is in flight.
+            in_hand = held_at_start or adv is not None and not autoplay(msg)
+            hand = (HAND_WAITS if last else LOST_POLLS) if in_hand else 0
+            if "error" not in msg and viewing(msg):
+                nxt = after_view()
+                if nxt is None:
+                    raise EOFError
+                if "game_state" not in nxt and "error" not in nxt:
+                    return ["the game left the run"], waits
+                msg = nxt
+                continue
             eng = sh.replica_state()
             diffs = compare(eng, sh.replica.kind, sh.replica.outcome, msg, legal=sh.replica.legal,
                             seed=job["seed_long"], exhaust_any_order=ethereal.active,
@@ -1215,9 +1266,9 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                 nxt = getattr(link, "drain", lambda m: m)(nxt)
                 if "error" in nxt or "game_state" not in nxt:
                     return diffs, waits  # (the run left: the caller's next poll says so)
-                still += idle(nxt)
+                still += idle(nxt) and not viewing(nxt)
             msg = nxt
-            waits += 1
+            waits += not viewing(nxt)
 
     def differs_at(ep, m: dict) -> list[str]:
         """`differs` against the message ``m`` in place of the game's last."""
@@ -1241,7 +1292,7 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
         take = getattr(link, "drain", None)
         return take(None) if take is not None else None
 
-    def poll(frames: int) -> dict | None:
+    def poll(frames: int, *, state=False) -> dict | None:
         """One poll of the game on the recovery's paths (`await_reply`, `lost_run`, the pause loop while the agent is lost),
         ``frames`` after the last: the newest message read (`Link.drain`), or None once the game closed stdin.
 
@@ -1257,7 +1308,7 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
         no state is asked for once more before it is believed (below). With an older mod: the
         ``wait`` of before (its replies come only where a ``wait`` is answered; `recover.may_report` keeps the autoplay
         paths from polling anywhere else)."""
-        if not wide:
+        if not wide and not state:
             link.send(f"wait {frames}")
             nxt = link.recv()
             return nxt if nxt is None else getattr(link, "drain", lambda m: m)(nxt)
@@ -1281,6 +1332,18 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
             # reported as left closes the game's window on the human).
             pace(POLL_FRAMES / fps)
         return nxt
+
+    def after_view() -> dict | None:
+        """An end turn can leave a wait unanswered. Poll state even with recovery disabled."""
+        settling = 0
+        while True:
+            nxt = poll(POLL_FRAMES, state=True)
+            if nxt is None or "error" in nxt or "game_state" not in nxt:
+                return nxt
+            if not viewing(nxt):
+                if idle(nxt) and recover.ready(nxt) or settling >= SETTLE_POLLS:
+                    return nxt
+                settling += 1
 
     def lost_frames() -> int:
         """The frames between two polls while the agent is lost: the pause loop's own pace while a request waits for its
@@ -1700,6 +1763,11 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
         m, polls = (fresh if fresh is not None else drained()), 0
         shown = (msg.get("game_state") or {}).get("screen_name")
         while m is not None and "game_state" in m and "error" not in m:
+            if viewing(m):
+                m = after_view()
+                if m is None or "error" in m or "game_state" not in m:
+                    return "the game left the run before the bridge's next step"
+                continue
             if not differs_safely(sh.replica, m):
                 return None
             post = sh.replica.copy()
@@ -1738,7 +1806,7 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
         not explain the game's message); while lost, each poll is the recovery's (`recover_poll`: `_Adopted` once the
         shadow took the game's state)."""
         nonlocal msg
-        if autoplay(msg) and relost is None:
+        if autoplay(msg) and relost is None and not (in_hand and explained(msg)):
             adv.mode(True)
             return None
         kind, eng = sh.replica.kind, sh.replica_state()
@@ -1775,6 +1843,8 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                 nxt = nxt if nxt is None else getattr(link, "drain", lambda m: m)(nxt)
             else:
                 nxt = poll(lost_frames())  # (lost: the recovery's poll, which a mod of version 21 always answers)
+            if nxt is not None and "error" not in nxt and viewing(nxt):
+                nxt = after_view()
             if nxt is None:
                 return report("the game closed stdin")
             if "error" in nxt or not nxt.get("in_game", True) or "game_state" not in nxt:
@@ -1802,7 +1872,7 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                     if getattr(link, "drain", None) is not None:
                         time.sleep(2.5 * POLL_FRAMES / max(1, job.get("fps", 60)))
                         late = drained()
-                        if late is not None and ("game_state" not in late or "error" in late
+                        if late is not None and ("game_state" not in late or "error" in late or viewing(late)
                                                  or unexplained(sh.replica, late) or not autoplay(late)):
                             continue  # (a click, or the key again: the next poll sorts it out)
                         msg = late or msg
@@ -1998,6 +2068,8 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                 return {"ok": False, "class": "manual", "why": "the run ended in the game before the bot joined it"}
             human = human or (adv is not None and not autoplay(msg))
 
+    # While the human holds the run, a mismatch belongs to the advisor or lost_run.
+    in_hand = False
     joined = None
     if attach:
         joined = attach_adopt()
@@ -2006,6 +2078,8 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
     else:
         try:
             diffs, waits = settled_diffs()
+        except EOFError:
+            return report("the game closed stdin")
         except Exception:
             return report("comparator exception at the run's start", trace=traceback.format_exc())
         if diffs:
@@ -2017,9 +2091,6 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
     humans: list = []  # the human's moves not yet taken (`advise`)
     # The human's move whose input is the next: (its input, the game's message after it or None, how the env took it).
     human = None
-    # The inputs in hand are a human's action's (their own input and the env's auto-steps behind it): whatever goes
-    # wrong then is the pause loop's to explain or `lost_run`'s to say, never a report that closes the game (`fail`).
-    in_hand = False
     tracked = -1  # the decision the W display was last told of
     relost = None  # why the agent is still lost after an adoption that did not explain the game (`_Adopted`)
     confirm_auto = False  # the next step of the env's own is the first after an adoption under the human's hand
@@ -2200,8 +2271,9 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                 last = i >= len(pending) and sh.replica.kind != "TERMINAL"
                 try:
                     tr.after(kind, sh.replica_state(), sh.replica.kind)
-                    diffs, waits = ([], 0) if unseen else \
-                        settled_diffs(h, courier, replay, tail, hand=(HAND_WAITS if last else LOST_POLLS) if in_hand else 0)
+                    diffs, waits = ([], 0) if unseen else settled_diffs(h, courier, replay, tail, last)
+                except EOFError:
+                    return report("the game closed stdin", input=x, command=cmd)
                 except Exception:
                     return fail(f"comparator exception after {x!r}", input=x, command=cmd, trace=traceback.format_exc())
                 if replay_failed is not None and diffs:
@@ -2289,6 +2361,19 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
 
                     result.update(final_act=True, keys=_keys_held(st),
                                   heart_killed=result["outcome"] == "VICTORY" and heart_killed(st))
+                if "local_slot" in job and result["outcome"] == "VICTORY":
+                    # The simulator ends at the Act 3 Heart dialog. The game still needs its last clicks.
+                    for _ in range(6):
+                        gs = (msg or {}).get("game_state") or {}
+                        if gs.get("screen_type") == "GAME_OVER":
+                            break
+                        if (gs.get("screen_state", {}).get("event_id") != "Spire Heart"
+                                or len(gs.get("choice_list", [])) != 1 or gs.get("seed") != job["seed_long"]):
+                            return {"ok": False, "why": "unexpected screen during victory"}
+                        link.send("choose 0")
+                        msg = link.recv()
+                    else:
+                        return {"ok": False, "why": "victory did not reach game over"}
                 return result
             if wtrack is not None and tracked != decision_index(sh):
                 point = wtrack.decision(sh)  # (a map selection screen's W, a turn start's V; reads the shadow only, never raises)
@@ -3623,7 +3708,7 @@ def main() -> int:
     except SystemExit as e:  # (this environment's engine has no such mode: the run's result says so)
         (out / "result.json").write_text(json.dumps({"ok": False, "why": f"--rng-fix: {e}"}, indent=2) + "\n")
         raise
-    link = Link(out)
+    link = Link(out, local="local_slot" in job)
     link.log(f"agent up: {job}")
     if job.get("rng_fix"):
         link.log(f"the RNG Fix mod's seeding: {rng_fix}")

@@ -1,4 +1,5 @@
 import com.google.gson.JsonParser;
+import com.megacrit.cardcrawl.core.Settings;
 import java.awt.AlphaComposite;
 import java.awt.BasicStroke;
 import java.awt.Font;
@@ -243,7 +244,32 @@ public class HudCheck {
     System.out.println("reply: " + (reply == null
         ? "the side values are a string in the map handed to CommunicationMod, and its own Gson (com.autoplay.gson) writes them as a JSON string, null members kept"
         : "FAILED: " + reply));
-    System.exit(ok && delayOk && hintsOk && reply == null ? 0 : 1);
+    boolean zh = chineseHud(port);
+    System.out.println("Chinese HUD: " + (zh ? "ok" : "FAILED: " + Advisor.panelText() + " / " + Advisor.latestLogText()));
+    System.exit(ok && delayOk && hintsOk && reply == null && zh ? 0 : 1);
+  }
+
+  static boolean chineseHud(int port) throws Exception {
+    Settings.language = Settings.GameLanguage.ZHS;
+    send(port, "{\"adv\":{\"seq\":11,\"auto\":false,\"marks\":[],\"deck\":{\"title\":\"Deck\"},"
+        + "\"lines\":[[[\"End turn\",\"adv\"],[\"   win 91.3%\",\"win\"]]],"
+        + "\"log\":{\"title\":\"Last rooms\",\"rows\":[{\"f\":\"29\",\"room\":[\"Shop\"],\"lines\":["
+        + "[[\"Spent 457 gold. Removed: \"],[\"打击\",\"gold\"],[\". Bought: \"],[\"发现\",\"gold\"]],"
+        + "[[\"Potion: 复制药水\"]]]}]}}}");
+    long end = System.nanoTime() + 3_000_000_000L;
+    while (!String.valueOf(Advisor.latestText()).startsWith("11 ") && System.nanoTime() < end) {
+      Thread.sleep(20);
+    }
+    Advisor.autoplay = false;
+    String manual = String.valueOf(Advisor.panelText());
+    Advisor.hintsShown = false;
+    String hidden = String.valueOf(Advisor.panelText());
+    Advisor.autoplay = true;
+    String auto = String.valueOf(Advisor.panelText());
+    return manual.contains("手动操作   P：自动操作   T：隐藏提示") && manual.contains("结束回合   胜率 91.3%")
+        && hidden.contains("T：显示提示") && auto.contains("自动操作   P：接管   [ ]：延迟 0.75 秒")
+        && Advisor.latestText().contains("title=牌组 ")
+        && "最近记录 max=9\n29 商店 | 花费 457 金币。 移除：打击。 购买：发现 / 药水：复制药水".equals(Advisor.latestLogText());
   }
 
   // ---- render: the W panel drawn through java.awt from WPanel's layout --------------------------------------------

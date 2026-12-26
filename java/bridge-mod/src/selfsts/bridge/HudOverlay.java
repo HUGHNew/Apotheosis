@@ -720,7 +720,7 @@ public class HudOverlay implements RenderSubscriber {
     if (lp.drawn.isEmpty()) {
       return;
     }
-    String hint = "   " + Advisor.logKeyName + ": hide";
+    String hint = "   " + HudText.get("log.hide").replace("{key}", Advisor.logKeyName);
     float titleW = lp.title == null ? 0.0F
         : FontHelper.getWidth(header, drawable(header, lp.title), 1.0F) + FontHelper.getWidth(text, hint, 1.0F);
     float winCol = lp.winW > 0.0F ? gap + lp.winW + lp.winGap + lp.changeW : 0.0F;
@@ -1108,7 +1108,7 @@ public class HudOverlay implements RenderSubscriber {
     float a = stale ? 0.7F : 1.0F;
     scratch.set(stale ? DIM : Settings.CREAM_COLOR);
     scratch.a = a;
-    String lab = wp.label + " ";
+    String lab = HudText.title("win.title", wp.label) + " ";
     float rowTop = l.midY + 0.5F * header.getCapHeight();  // the value centred on the row's middle
     FontHelper.renderFontLeftTopAligned(sb, header, lab, l.textX, rowTop, scratch);
     scratch.set(stale ? DIM : Settings.GOLD_COLOR);

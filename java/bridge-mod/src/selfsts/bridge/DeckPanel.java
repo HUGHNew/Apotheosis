@@ -75,7 +75,7 @@ public final class DeckPanel {
     public int sort;
     /** How an upgraded card is told: 3 its whole name in green and bold, 2 in green, 1 its plus sign alone, 0 not at all. */
     public int upgraded = 3;
-    public String title = "Deck";
+    public String title = HudText.get("deck.title");
     public int rows;
     /** The tints of a rare and an uncommon card's name (hex RRGGBB). */
     public String rare = "f1d27c";
@@ -113,7 +113,7 @@ public final class DeckPanel {
           s.upgraded = "bold".equals(u) ? 3 : "name".equals(u) ? 2 : "plus".equals(u) ? 1 : 0;
         }
         if (o.has("title")) {
-          s.title = o.get("title").isJsonNull() ? null : clip(o.get("title").getAsString(), 24);
+          s.title = o.get("title").isJsonNull() ? null : HudText.title("deck.title", clip(o.get("title").getAsString(), 24));
           if (s.title != null && s.title.isEmpty()) {
             s.title = null;
           }
@@ -450,7 +450,7 @@ public final class DeckPanel {
     l.cells.addAll(cells.subList(0, shown));
     if (l.hidden > 0) {
       Cell more = new Cell();
-      more.text = "+" + l.hidden + " more";
+      more.text = HudText.get("deck.more").replace("{n}", String.valueOf(l.hidden));
       more.color = "dim";
       measure(more, m);
       l.cells.add(more);
